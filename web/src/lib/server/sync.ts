@@ -95,12 +95,15 @@ function normalizeUrl(pathOrUrl: string): string {
 		return new URL(pathOrUrl).toString();
 	}
 	const p = pathOrUrl.startsWith('/') ? pathOrUrl : `/${pathOrUrl}`;
-	const u = new URL(BASE_URL);
-	u.pathname = p
-		.split('/')
-		.map((seg) => encodeURIComponent(decodeURIComponent(seg)))
-		.join('/');
-	return u.toString();
+	return new URL(p, BASE_URL).toString();
+}
+
+function canonicalDetailKey(u: string): string {
+	try {
+		return decodeURIComponent(new URL(u).pathname).toLowerCase();
+	} catch {
+		return u.toLowerCase();
+	}
 }
 
 function decodeHtmlBytes(buf: ArrayBuffer): string {
@@ -694,12 +697,12 @@ export async function runDailySync(env: SyncEnv, opts: SyncOptions = {}): Promis
 	const entries = await parseIndexWithRewriter(idxRes.html);
 	report.discovered = entries.length;
 
-	// 2. Compare against existing detail_urls in D1
+	// 2. Compare against existing detail_urls in D1 using decoded pathname keys
 	const existingRes = await env.DB.prepare(`SELECT detail_url FROM scripts`).all<{ detail_url: string }>();
-	const known = new Set((existingRes.results ?? []).map((r) => r.detail_url));
+	const known = new Set((existingRes.results ?? []).map((r) => canonicalDetailKey(r.detail_url)));
 	report.already_indexed = known.size;
 
-	const newEntries = entries.filter((e) => !known.has(e.detailUrl));
+	const newEntries = entries.filter((e) => !known.has(canonicalDetailKey(e.detailUrl)));
 	report.new_found = newEntries.length;
 
 	if (dryRun || newEntries.length === 0) {
