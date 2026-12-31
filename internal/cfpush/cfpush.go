@@ -493,7 +493,7 @@ func uploadViaWorker(ctx context.Context, rawDir string, ids []int64, baseURL, t
 					continue
 				}
 				req.Header.Set("Authorization", "Bearer "+token)
-				req.Header.Set("Content-Type", "text/plain; charset=utf-8")
+				req.Header.Set("Content-Type", "application/octet-stream")
 				resp, err := client.Do(req)
 				if err != nil {
 					mu.Lock()
