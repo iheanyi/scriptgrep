@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	stdhtml "html"
 	"io"
 	"net/http"
 	"net/url"
@@ -29,7 +28,7 @@ import (
 const (
 	BaseURL   = "https://imsdb.com"
 	IndexURL  = BaseURL + "/all-scripts.html"
-	UserAgent = "ScriptGrep/1.0 (+https://imsdb.com; open-source-research-crawler)"
+	UserAgent = "ScriptGrep/1.0 (+https://github.com/iheanyi/scriptgrep; open-source-research-crawler)"
 )
 
 type Options struct {
@@ -61,23 +60,10 @@ type DetailMeta struct {
 	UserRating       *float64
 }
 
+// Plain-text-only helpers (zero HTML regexes — all HTML parsing uses golang.org/x/net/html).
 var (
-	indexEntryRe   = regexp.MustCompile(`(?is)<p><a\s+href="(/Movie Scripts/[^"]+)"[^>]*>([^<]+)</a>(.*?)</p>`)
-	draftRe        = regexp.MustCompile(`\(([^)]+)\)`)
-	writersIdxRe   = regexp.MustCompile(`(?is)<i>\s*Written by\s*(.*?)</i>`)
-	detailTableRe  = regexp.MustCompile(`(?is)<table\s+class="script-details"[^>]*>(.*?)</table>`)
-	readLinkRe     = regexp.MustCompile(`(?is)<a\s+href="([^"]+)"[^>]*>\s*Read\s+(?:&quot;|")?.*?Script\s*</a>`)
-	anyScriptRe    = regexp.MustCompile(`(?i)href="(/scripts/[^"]+)"`)
-	writerLinkRe   = regexp.MustCompile(`(?i)href="/writer\.php\?w=[^"]*"[^>]*>([^<]+)</a>`)
-	genreLinkRe    = regexp.MustCompile(`(?i)href="/genre/[^"]*"[^>]*>([^<]+)</a>`)
-	scriptDateRe   = regexp.MustCompile(`(?i)<b>\s*Script Date\s*</b>\s*:\s*([^<\r\n]+)`)
-	releaseDateRe  = regexp.MustCompile(`(?i)<b>\s*Movie Release Date\s*</b>\s*:\s*([^<\r\n]+)`)
-	imsdbRatingRe  = regexp.MustCompile(`(?is)<b>\s*IMSDb rating\s*</b>.*?\(([\d.]+)\s+out\s+of\s+10\)`)
-	userRatingRe   = regexp.MustCompile(`(?is)<b>\s*Average user rating\s*</b>.*?\(([\d.]+)\s+out\s+of\s+10\)`)
-	scrTextRe      = regexp.MustCompile(`(?is)<td\s+class="scrtext"[^>]*>(.*?)(?:<table\s+width="85%"|<table\s+[^>]*class="script-details"|</td>)`)
-	preRe          = regexp.MustCompile(`(?is)<pre[^>]*>(.*)</pre>`)
-	nestedHeadRe   = regexp.MustCompile(`(?is)<head\b[^>]*>.*?(?:</head>|<body\b[^>]*>)`)
-	multiBlankRe   = regexp.MustCompile(`\n{4,}`)
+	ratingNumRe  = regexp.MustCompile(`([\d.]+)\s+out\s+of\s+10`)
+	multiBlankRe = regexp.MustCompile(`\n{4,}`)
 )
 
 type rateLimiter struct {
@@ -182,48 +168,61 @@ func fetchBytes(ctx context.Context, client *http.Client, lim *rateLimiter, targ
 	return nil, "", 0, lastErr
 }
 
-func ParseIndex(indexHTML string) []IndexEntry {
-	matches := indexEntryRe.FindAllStringSubmatch(indexHTML, -1)
-	seen := map[string]struct{}{}
-	out := make([]IndexEntry, 0, len(matches))
-	for _, m := range matches {
-		detailURL := normalizeURL(m[1])
-		if _, dup := seen[detailURL]; dup {
-			continue
+// --- DOM helpers built on golang.org/x/net/html ---
+
+func getAttr(n *html.Node, key string) string {
+	for _, a := range n.Attr {
+		if strings.EqualFold(a.Key, key) {
+			return a.Val
 		}
-		seen[detailURL] = struct{}{}
-		title := strings.TrimSpace(stdhtml.UnescapeString(m[2]))
-		metaHTML := m[3]
-		draft := ""
-		if dm := draftRe.FindStringSubmatch(metaHTML); dm != nil {
-			draft = strings.TrimSpace(stdhtml.UnescapeString(dm[1]))
-		}
-		writers := ""
-		if wm := writersIdxRe.FindStringSubmatch(metaHTML); wm != nil {
-			rawW := strings.Split(stdhtml.UnescapeString(wm[1]), ",")
-			var clean []string
-			for _, w := range rawW {
-				if tw := strings.TrimSpace(w); tw != "" {
-					clean = append(clean, tw)
-				}
-			}
-			writers = strings.Join(clean, ", ")
-		}
-		out = append(out, IndexEntry{
-			DetailURL: detailURL,
-			Title:     title,
-			DraftInfo: draft,
-			Writers:   writers,
-		})
 	}
-	return out
+	return ""
+}
+
+func hasClass(n *html.Node, className string) bool {
+	for _, cls := range strings.Fields(getAttr(n, "class")) {
+		if strings.EqualFold(cls, className) {
+			return true
+		}
+	}
+	return false
+}
+
+func nodeText(n *html.Node) string {
+	var b strings.Builder
+	var walk func(*html.Node)
+	walk = func(cur *html.Node) {
+		if cur.Type == html.TextNode {
+			b.WriteString(cur.Data)
+		}
+		for c := cur.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(n)
+	return strings.TrimSpace(b.String())
+}
+
+func findFirst(root *html.Node, pred func(*html.Node) bool) *html.Node {
+	if root == nil {
+		return nil
+	}
+	if pred(root) {
+		return root
+	}
+	for c := root.FirstChild; c != nil; c = c.NextSibling {
+		if hit := findFirst(c, pred); hit != nil {
+			return hit
+		}
+	}
+	return nil
 }
 
 func dedupStrings(in []string) []string {
 	seen := map[string]struct{}{}
 	var out []string
 	for _, s := range in {
-		t := strings.TrimSpace(stdhtml.UnescapeString(s))
+		t := strings.TrimSpace(s)
 		if t == "" {
 			continue
 		}
@@ -237,103 +236,218 @@ func dedupStrings(in []string) []string {
 	return out
 }
 
+// ParseIndex parses https://imsdb.com/all-scripts.html via the HTML5 DOM parser.
+func ParseIndex(indexHTML string) []IndexEntry {
+	doc, err := html.Parse(strings.NewReader(indexHTML))
+	if err != nil {
+		return nil
+	}
+	seen := map[string]struct{}{}
+	var out []IndexEntry
+
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.ElementNode && n.Data == "p" {
+			// Look for <a href="/Movie Scripts/...">Title</a> inside this <p>
+			var anchor *html.Node
+			var italic *html.Node
+			var trailingText strings.Builder
+			for c := n.FirstChild; c != nil; c = c.NextSibling {
+				if c.Type == html.ElementNode && c.Data == "a" && anchor == nil {
+					href := getAttr(c, "href")
+					if strings.HasPrefix(href, "/Movie Scripts/") {
+						anchor = c
+						continue
+					}
+				}
+				if anchor != nil {
+					if c.Type == html.ElementNode && c.Data == "i" && italic == nil {
+						italic = c
+					} else if c.Type == html.TextNode {
+						trailingText.WriteString(c.Data)
+					}
+				}
+			}
+
+			if anchor != nil {
+				detailURL := normalizeURL(getAttr(anchor, "href"))
+				if _, dup := seen[detailURL]; !dup {
+					seen[detailURL] = struct{}{}
+					title := nodeText(anchor)
+					draft := ""
+					tr := strings.TrimSpace(trailingText.String())
+					if start := strings.IndexByte(tr, '('); start >= 0 {
+						if end := strings.IndexByte(tr[start+1:], ')'); end >= 0 {
+							draft = strings.TrimSpace(tr[start+1 : start+1+end])
+						}
+					}
+					writers := ""
+					if italic != nil {
+						wtxt := strings.TrimSpace(nodeText(italic))
+						if strings.HasPrefix(strings.ToLower(wtxt), "written by") {
+							wtxt = strings.TrimSpace(wtxt[len("written by"):])
+						}
+						writers = strings.Join(dedupStrings(strings.Split(wtxt, ",")), ", ")
+					}
+					out = append(out, IndexEntry{
+						DetailURL: detailURL,
+						Title:     title,
+						DraftInfo: draft,
+						Writers:   writers,
+					})
+				}
+				return
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(doc)
+	return out
+}
+
+// ParseDetail parses a movie detail page's <table class="script-details"> via the HTML5 DOM parser.
 func ParseDetail(detailHTML string) DetailMeta {
-	scope := detailHTML
-	if tm := detailTableRe.FindStringSubmatch(detailHTML); tm != nil {
-		scope = tm[1]
+	doc, err := html.Parse(strings.NewReader(detailHTML))
+	if err != nil {
+		return DetailMeta{}
 	}
+	scope := findFirst(doc, func(n *html.Node) bool {
+		return n.Type == html.ElementNode && n.Data == "table" && hasClass(n, "script-details")
+	})
+	if scope == nil {
+		scope = doc
+	}
+
 	var meta DetailMeta
-	if rm := readLinkRe.FindStringSubmatch(scope); rm != nil {
-		meta.ScriptURL = normalizeURL(rm[1])
-	} else if am := anyScriptRe.FindStringSubmatch(scope); am != nil {
-		meta.ScriptURL = normalizeURL(am[1])
+	var fallbackScriptURL string
+
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.ElementNode {
+			switch n.Data {
+			case "a":
+				href := getAttr(n, "href")
+				text := strings.TrimSpace(nodeText(n))
+				lowerHref := strings.ToLower(href)
+				if strings.HasPrefix(lowerHref, "/writer.php?w=") {
+					meta.Writers = append(meta.Writers, text)
+				} else if strings.HasPrefix(lowerHref, "/genre/") {
+					meta.Genres = append(meta.Genres, text)
+				} else if strings.HasPrefix(lowerHref, "/scripts/") {
+					lowerText := strings.ToLower(text)
+					if strings.HasPrefix(lowerText, "read ") && strings.HasSuffix(lowerText, "script") {
+						meta.ScriptURL = normalizeURL(href)
+					} else if fallbackScriptURL == "" {
+						fallbackScriptURL = normalizeURL(href)
+					}
+				}
+			case "b":
+				label := strings.ToLower(strings.TrimSpace(nodeText(n)))
+				// Collect sibling text immediately following <b> until the next <br> or <b>
+				var after strings.Builder
+				for sib := n.NextSibling; sib != nil; sib = sib.NextSibling {
+					if sib.Type == html.ElementNode && (sib.Data == "b" || sib.Data == "table") {
+						break
+					}
+					if sib.Type == html.ElementNode && sib.Data == "br" {
+						if after.Len() > 0 {
+							break
+						}
+						continue
+					}
+					after.WriteString(nodeText(sib))
+				}
+				val := strings.TrimSpace(strings.TrimLeft(after.String(), ": \u00a0"))
+				switch label {
+				case "script date":
+					if meta.ScriptDate == "" {
+						meta.ScriptDate = val
+					}
+				case "movie release date":
+					if meta.MovieReleaseDate == "" {
+						meta.MovieReleaseDate = val
+					}
+				case "imsdb rating":
+					if m := ratingNumRe.FindStringSubmatch(val); m != nil {
+						if v, err := strconv.ParseFloat(m[1], 64); err == nil {
+							meta.IMSDbRating = &v
+						}
+					}
+				case "average user rating":
+					if m := ratingNumRe.FindStringSubmatch(val); m != nil {
+						if v, err := strconv.ParseFloat(m[1], 64); err == nil {
+							meta.UserRating = &v
+						}
+					}
+				}
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
 	}
-	for _, wm := range writerLinkRe.FindAllStringSubmatch(scope, -1) {
-		meta.Writers = append(meta.Writers, wm[1])
+	walk(scope)
+
+	if meta.ScriptURL == "" {
+		meta.ScriptURL = fallbackScriptURL
 	}
 	meta.Writers = dedupStrings(meta.Writers)
-	for _, gm := range genreLinkRe.FindAllStringSubmatch(scope, -1) {
-		meta.Genres = append(meta.Genres, gm[1])
-	}
 	meta.Genres = dedupStrings(meta.Genres)
-	if m := scriptDateRe.FindStringSubmatch(scope); m != nil {
-		meta.ScriptDate = strings.TrimSpace(stdhtml.UnescapeString(m[1]))
-	}
-	if m := releaseDateRe.FindStringSubmatch(scope); m != nil {
-		meta.MovieReleaseDate = strings.TrimSpace(stdhtml.UnescapeString(m[1]))
-	}
-	if m := imsdbRatingRe.FindStringSubmatch(scope); m != nil {
-		if v, err := strconv.ParseFloat(m[1], 64); err == nil {
-			meta.IMSDbRating = &v
-		}
-	}
-	if m := userRatingRe.FindStringSubmatch(scope); m != nil {
-		if v, err := strconv.ParseFloat(m[1], 64); err == nil {
-			meta.UserRating = &v
-		}
-	}
 	return meta
 }
 
+// ExtractScriptText locates <td class="scrtext"> via the HTML5 DOM parser and extracts clean screenplay text,
+// automatically skipping ads, nested <script>/<style>/<title>, and the IMSDb metadata footer table.
 func ExtractScriptText(scriptHTML string) string {
-	fragment := scriptHTML
-	if m := scrTextRe.FindStringSubmatch(scriptHTML); m != nil {
-		fragment = m[1]
-	} else if m := preRe.FindStringSubmatch(scriptHTML); m != nil {
-		fragment = m[1]
+	doc, err := html.Parse(strings.NewReader(scriptHTML))
+	if err != nil {
+		return ""
 	}
-	fragment = nestedHeadRe.ReplaceAllString(fragment, "")
+	root := findFirst(doc, func(n *html.Node) bool {
+		return n.Type == html.ElementNode && n.Data == "td" && hasClass(n, "scrtext")
+	})
+	if root == nil {
+		root = findFirst(doc, func(n *html.Node) bool {
+			return n.Type == html.ElementNode && n.Data == "pre"
+		})
+	}
+	if root == nil {
+		root = doc
+	}
 
-	z := html.NewTokenizer(strings.NewReader(fragment))
 	var buf strings.Builder
-	skipDepth := 0
-	isSkip := func(tag string) bool {
-		switch tag {
-		case "script", "style", "noscript", "ins", "iframe", "title":
-			return true
-		}
-		return false
-	}
-	isBlock := func(tag string) bool {
-		switch tag {
-		case "p", "div", "tr", "h1", "h2", "h3", "h4", "hr", "li":
-			return true
-		}
-		return false
-	}
-
-	for {
-		tt := z.Next()
-		if tt == html.ErrorToken {
-			break
-		}
-		switch tt {
-		case html.StartTagToken, html.SelfClosingTagToken:
-			tn, _ := z.TagName()
-			tag := strings.ToLower(string(tn))
-			if isSkip(tag) {
-				if tt == html.StartTagToken {
-					skipDepth++
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.ElementNode {
+			switch n.Data {
+			case "script", "style", "noscript", "ins", "iframe", "title":
+				return
+			case "table":
+				// Skip IMSDb's bottom footer table (Writers/Genres/User Comments) inside scrtext
+				if n != root {
+					return
 				}
-			} else if skipDepth == 0 && tag == "br" {
+			case "br":
+				buf.WriteByte('\n')
+				return
+			}
+		}
+		if n.Type == html.TextNode {
+			buf.WriteString(n.Data)
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+		if n.Type == html.ElementNode {
+			switch n.Data {
+			case "p", "div", "tr", "h1", "h2", "h3", "h4", "hr", "li":
 				buf.WriteByte('\n')
 			}
-		case html.EndTagToken:
-			tn, _ := z.TagName()
-			tag := strings.ToLower(string(tn))
-			if isSkip(tag) {
-				if skipDepth > 0 {
-					skipDepth--
-				}
-			} else if skipDepth == 0 && isBlock(tag) {
-				buf.WriteByte('\n')
-			}
-		case html.TextToken:
-			if skipDepth == 0 {
-				buf.Write(z.Text())
-			}
 		}
 	}
+	walk(root)
 
 	raw := strings.ReplaceAll(buf.String(), "\r\n", "\n")
 	raw = strings.ReplaceAll(raw, "\r", "\n")
