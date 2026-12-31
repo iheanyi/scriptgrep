@@ -1,9 +1,12 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "scriptgrep",
-  "main": ".svelte-kit/cloudflare/_worker.js",
+  "main": "worker.ts",
   "compatibility_date": "2026-04-01",
   "compatibility_flags": ["nodejs_compat"],
+  "triggers": {
+    "crons": ["0 6 * * *"]
+  },
   "assets": {
     "binding": "ASSETS",
     "directory": ".svelte-kit/cloudflare"

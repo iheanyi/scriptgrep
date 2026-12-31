@@ -114,8 +114,6 @@ CREATE TABLE IF NOT EXISTS script_blocks (
 );
 
 CREATE INDEX IF NOT EXISTS idx_blocks_script ON script_blocks(script_id, block_index);
-CREATE INDEX IF NOT EXISTS idx_blocks_type   ON script_blocks(block_type, script_id);
-CREATE INDEX IF NOT EXISTS idx_blocks_char   ON script_blocks(character_name COLLATE NOCASE, script_id);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS blocks_fts USING fts5(
     scene_heading,

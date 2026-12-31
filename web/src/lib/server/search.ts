@@ -280,8 +280,25 @@ export async function searchScripts(
 		};
 
 		let rows: BlockRow[] = [];
+		// Build a combined FTS5 MATCH expression using character_name/scene_heading when no text query is given,
+		// so character:"MORPHEUS" or scene:"INT. BAR" hit the FTS5 inverted index directly (fast even without idx_blocks_char!).
+		const ftsParts: string[] = [];
 		if (pq.ftsExpr) {
-			const ftsQuery = filters.mode === 'fts' ? pq.ftsExpr : `text : (${pq.ftsExpr})`;
+			ftsParts.push(filters.mode === 'fts' ? pq.ftsExpr : `text : (${pq.ftsExpr})`);
+		}
+		for (const ch of pq.characters) {
+			if (!ch.negated && ch.value.trim()) {
+				ftsParts.push(`character_name : "${ch.value.replace(/"/g, '""')}"`);
+			}
+		}
+		for (const sc of pq.scenes) {
+			if (!sc.negated && sc.value.trim()) {
+				ftsParts.push(`scene_heading : "${sc.value.replace(/"/g, '""')}"`);
+			}
+		}
+
+		if (ftsParts.length > 0) {
+			const ftsQuery = ftsParts.join(' AND ');
 			const sql = `
 				SELECT ${scriptCols},
 				       b.id AS block_id, b.line_start, b.line_end, b.scene_heading,
