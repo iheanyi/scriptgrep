@@ -221,6 +221,9 @@ func ParseBlocks(scriptText string, maxActionChars int) []db.Block {
 		}
 		actionBuf = append(actionBuf, stripped)
 		actionChars += len(stripped) + 1
+		if actionChars >= maxActionChars*2 {
+			flushAction(lineNo)
+		}
 		i++
 	}
 

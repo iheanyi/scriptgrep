@@ -272,8 +272,10 @@ func ExportD1(conn *sql.DB, opts ExportOptions) ([]string, []int64, error) {
 			return nil, nil, err
 		}
 		const maxSingleStmt = 48 * 1024
+		const maxBlockText = 12 * 1024
 		var multi strings.Builder
 		multiCount := 0
+		outBlockIdx := 0
 		flushMulti := func() error {
 			if multiCount == 0 {
 				return nil
@@ -284,18 +286,12 @@ func ExportD1(conn *sql.DB, opts ExportOptions) ([]string, []int64, error) {
 			multiCount = 0
 			return err
 		}
-		for brows.Next() {
-			var bidx, ls, le int
-			var sh, bt, cn, txt string
-			if err := brows.Scan(&bidx, &ls, &le, &sh, &bt, &cn, &txt); err != nil {
-				brows.Close()
-				return nil, nil, err
-			}
-			tuple := fmt.Sprintf("(%d,%d,%d,%d,%s,%s,%s,%s)", m.id, bidx, ls, le, sqlStr(sh), sqlStr(bt), sqlStr(cn), sqlStr(txt))
+		emitBlock := func(ls, le int, sh, bt, cn, txt string) error {
+			tuple := fmt.Sprintf("(%d,%d,%d,%d,%s,%s,%s,%s)", m.id, outBlockIdx, ls, le, sqlStr(sh), sqlStr(bt), sqlStr(cn), sqlStr(txt))
+			outBlockIdx++
 			if multiCount > 0 && multi.Len()+len(tuple)+2 > maxSingleStmt {
 				if err := flushMulti(); err != nil {
-					brows.Close()
-					return nil, nil, err
+					return err
 				}
 			}
 			if multiCount == 0 {
@@ -305,6 +301,65 @@ func ExportD1(conn *sql.DB, opts ExportOptions) ([]string, []int64, error) {
 			}
 			multi.WriteString(tuple)
 			multiCount++
+			return nil
+		}
+		for brows.Next() {
+			var bidx, ls, le int
+			var sh, bt, cn, txt string
+			if err := brows.Scan(&bidx, &ls, &le, &sh, &bt, &cn, &txt); err != nil {
+				brows.Close()
+				return nil, nil, err
+			}
+			if len(txt) <= maxBlockText {
+				if err := emitBlock(ls, le, sh, bt, cn, txt); err != nil {
+					brows.Close()
+					return nil, nil, err
+				}
+				continue
+			}
+			// Split oversized unbroken blocks cleanly on newline boundaries so no SQL statement exceeds D1's 100 KB limit.
+			lines := strings.Split(txt, "\n")
+			var part strings.Builder
+			partStart := ls
+			for li, line := range lines {
+				if part.Len() > 0 && part.Len()+len(line)+1 > maxBlockText {
+					if err := emitBlock(partStart, ls+li-1, sh, bt, cn, part.String()); err != nil {
+						brows.Close()
+						return nil, nil, err
+					}
+					part.Reset()
+					partStart = ls + li
+				}
+				if part.Len() > 0 {
+					part.WriteByte('\n')
+				}
+				// Guard against a single >maxBlockText line with no newlines
+				for len(line) > maxBlockText {
+					cut := maxBlockText
+					if sp := strings.LastIndexByte(line[:cut], ' '); sp > maxBlockText/2 {
+						cut = sp
+					}
+					if part.Len() > 0 {
+						if err := emitBlock(partStart, ls+li, sh, bt, cn, part.String()); err != nil {
+							brows.Close()
+							return nil, nil, err
+						}
+						part.Reset()
+					}
+					if err := emitBlock(ls+li, ls+li, sh, bt, cn, strings.TrimSpace(line[:cut])); err != nil {
+						brows.Close()
+						return nil, nil, err
+					}
+					line = strings.TrimSpace(line[cut:])
+				}
+				part.WriteString(line)
+			}
+			if part.Len() > 0 {
+				if err := emitBlock(partStart, le, sh, bt, cn, part.String()); err != nil {
+					brows.Close()
+					return nil, nil, err
+				}
+			}
 		}
 		brows.Close()
 		if err := flushMulti(); err != nil {
