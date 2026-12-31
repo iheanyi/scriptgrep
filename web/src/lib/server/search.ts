@@ -197,8 +197,38 @@ export async function searchScripts(
 	let results: ScriptSearchResult[] = [];
 
 	if (usesBlocks) {
-		const bWhere = [...whereSql];
-		const bParams = [...whereParams];
+		const bWhere: string[] = ["s.status = 'ok'"];
+		const bParams: (string | number)[] = [];
+
+		// Pre-resolve movie-level facets (director, actor, studio, distributor, year, etc.) first.
+		// When a common word like "time" is paired with director:"Christopher Nolan", resolving the
+		// ~7 matching script IDs first avoids running correlated EXISTS subqueries across 35,000+ FTS hits!
+		if (whereSql.length > 1) {
+			const idRes = await db
+				.prepare(`SELECT s.id FROM scripts s WHERE ${whereSql.join(' AND ')}`)
+				.bind(...whereParams)
+				.all<{ id: number }>();
+			const matchingIds = (idRes.results ?? []).map((r) => r.id);
+			if (matchingIds.length === 0) {
+				return {
+					query: filters.q,
+					mode: filters.mode,
+					fts_expr: pq.ftsExpr,
+					used_blocks: true,
+					elapsed_ms: Math.round((performance.now() - t0) * 100) / 100,
+					total_matching_scripts: 0,
+					total_occurrences: 0,
+					results: []
+				};
+			}
+			if (matchingIds.length <= 200) {
+				bWhere.push(`b.script_id IN (${matchingIds.map(() => '?').join(',')})`);
+				bParams.push(...matchingIds);
+			} else {
+				bWhere.push(...whereSql.slice(1));
+				bParams.push(...whereParams);
+			}
+		}
 
 		for (const ch of pq.characters) {
 			const op = ch.negated ? 'NOT LIKE' : 'LIKE';
