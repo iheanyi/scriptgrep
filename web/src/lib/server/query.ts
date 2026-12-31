@@ -142,35 +142,35 @@ export function compileMovieFieldSql(
 
 	if (fieldName === 'director' || fieldName === 'actor' || fieldName === 'writer' || fieldName === 'producer') {
 		return {
-			sql: `${prefix}EXISTS (SELECT 1 FROM movie_credits mc JOIN people p ON p.id = mc.person_id WHERE mc.script_id = s.id AND mc.role = ? AND LOWER(p.name) LIKE ?)`,
+			sql: `s.id ${prefix}IN (SELECT mc.script_id FROM people p JOIN movie_credits mc ON mc.person_id = p.id WHERE mc.role = ? AND LOWER(p.name) LIKE ?)`,
 			params: [fieldName, likeVal]
 		};
 	}
 
 	if (fieldName === 'person') {
 		return {
-			sql: `${prefix}EXISTS (SELECT 1 FROM movie_credits mc JOIN people p ON p.id = mc.person_id WHERE mc.script_id = s.id AND LOWER(p.name) LIKE ?)`,
+			sql: `s.id ${prefix}IN (SELECT mc.script_id FROM people p JOIN movie_credits mc ON mc.person_id = p.id WHERE LOWER(p.name) LIKE ?)`,
 			params: [likeVal]
 		};
 	}
 
 	if (fieldName === 'studio' || fieldName === 'distributor' || fieldName === 'publisher') {
 		return {
-			sql: `${prefix}EXISTS (SELECT 1 FROM movie_companies mc JOIN companies c ON c.id = mc.company_id WHERE mc.script_id = s.id AND mc.role = ? AND LOWER(c.name) LIKE ?)`,
+			sql: `s.id ${prefix}IN (SELECT mc.script_id FROM companies c JOIN movie_companies mc ON mc.company_id = c.id WHERE mc.role = ? AND LOWER(c.name) LIKE ?)`,
 			params: [fieldName, likeVal]
 		};
 	}
 
 	if (fieldName === 'company') {
 		return {
-			sql: `${prefix}EXISTS (SELECT 1 FROM movie_companies mc JOIN companies c ON c.id = mc.company_id WHERE mc.script_id = s.id AND LOWER(c.name) LIKE ?)`,
+			sql: `s.id ${prefix}IN (SELECT mc.script_id FROM companies c JOIN movie_companies mc ON mc.company_id = c.id WHERE LOWER(c.name) LIKE ?)`,
 			params: [likeVal]
 		};
 	}
 
 	if (fieldName === 'genre') {
 		return {
-			sql: `${prefix}(EXISTS (SELECT 1 FROM movie_genres mg JOIN genres g ON g.id = mg.genre_id WHERE mg.script_id = s.id AND LOWER(g.name) LIKE ?) OR LOWER(s.genres) LIKE ?)`,
+			sql: `${prefix}(s.id IN (SELECT mg.script_id FROM genres g JOIN movie_genres mg ON mg.genre_id = g.id WHERE LOWER(g.name) LIKE ?) OR LOWER(s.genres) LIKE ?)`,
 			params: [likeVal, likeVal]
 		};
 	}
