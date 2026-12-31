@@ -1,0 +1,315 @@
+/*
+ * ScriptGrep: screenplay pages on an archive desk.
+ *
+ * Colour does one job. Productions print each script revision on a different
+ * paper stock, so each kind of filter gets its own stock, everywhere it appears:
+ *   blue = people, pink = companies, green = film facts, goldenrod = on the page.
+ * Highlighter yellow is reserved for matched text.
+ */
+
+:root {
+	color-scheme: light dark;
+
+	--desk: light-dark(#dddcd5, #1b0e0d);
+	--sheet: light-dark(#f8f7f2, #271614);
+	--sheet-sunk: light-dark(#edebe3, #20110f);
+	--ink: light-dark(#1c1b18, #f3e4d9);
+	--ink-soft: light-dark(#55524a, #c4a89c);
+	--rule: light-dark(#c6c3b8, #4f322d);
+	--edge: light-dark(#827e72, #8d675d);
+	--signal: light-dark(#a8223a, #ff7a64);
+
+	--marker: light-dark(#f8dc55, #e9a63c);
+	--marker-ink: light-dark(#1c1b18, #1b0e0d);
+	--marker-strong: light-dark(#f0a92b, #ffd27a);
+
+	--people: light-dark(#c4dae7, #22394a);
+	--people-ink: light-dark(#143548, #c3e0f1);
+	--company: light-dark(#f3cfc3, #552a24);
+	--company-ink: light-dark(#5c2212, #fbcdbd);
+	--film: light-dark(#c9dfc4, #283d27);
+	--film-ink: light-dark(#1d3f1b, #c9e6c1);
+	--page: light-dark(#ecd28e, #4b390f);
+	--page-ink: light-dark(#443200, #f4da93);
+
+	--brass: light-dark(#b98d35, #c98a3c);
+
+	--serif: 'Instrument Serif', 'Iowan Old Style', Georgia, serif;
+	--sans: 'Inter', system-ui, sans-serif;
+	--script: 'Courier Prime', 'Courier New', Courier, monospace;
+
+	--gutter: clamp(1rem, 4vw, 2.5rem);
+	--ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+:root[data-theme='paper'] {
+	color-scheme: light;
+}
+:root[data-theme='darkroom'] {
+	color-scheme: dark;
+}
+
+*,
+*::before,
+*::after {
+	box-sizing: border-box;
+}
+
+html {
+	background: var(--desk);
+	-webkit-text-size-adjust: 100%;
+	text-size-adjust: 100%;
+}
+
+body {
+	margin: 0;
+	background: var(--desk);
+	color: var(--ink);
+	font: 400 0.9375rem/1.5 var(--sans);
+	font-synthesis: none;
+	-webkit-font-smoothing: antialiased;
+	overflow-wrap: break-word;
+}
+
+h1,
+h2,
+h3 {
+	margin: 0;
+	font-family: var(--serif);
+	font-weight: 400;
+	line-height: 1.05;
+	letter-spacing: -0.01em;
+	text-wrap: balance;
+}
+
+p,
+dl,
+dd,
+ul,
+ol {
+	margin: 0;
+	padding: 0;
+}
+ul,
+ol {
+	list-style: none;
+}
+
+a {
+	color: inherit;
+	text-decoration-color: var(--edge);
+	text-decoration-thickness: 1px;
+	text-underline-offset: 0.2em;
+}
+
+button,
+input,
+select,
+textarea {
+	font: inherit;
+	color: inherit;
+	letter-spacing: inherit;
+}
+button {
+	cursor: pointer;
+	touch-action: manipulation;
+}
+
+:focus-visible {
+	outline: 2px solid var(--signal);
+	outline-offset: 2px;
+}
+
+mark {
+	background: var(--marker);
+	color: var(--marker-ink);
+	padding: 0.08em 0.1em;
+	margin: 0 -0.1em;
+	border-radius: 1px;
+	-webkit-box-decoration-break: clone;
+	box-decoration-break: clone;
+}
+
+@media (hover: hover) {
+	a:hover {
+		text-decoration-color: currentColor;
+	}
+}
+
+/* ---------- shared pieces ---------- */
+
+.wrap {
+	width: 100%;
+	max-width: 82rem;
+	margin-inline: auto;
+	padding-inline: var(--gutter);
+}
+
+.num {
+	font-variant-numeric: tabular-nums;
+}
+
+.visually-hidden {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	margin: -1px;
+	padding: 0;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+	border: 0;
+}
+
+.sheet {
+	background: var(--sheet);
+	box-shadow:
+		0 0 0 1px light-dark(rgb(28 27 24 / 0.08), rgb(243 228 217 / 0.07)),
+		0 1.25rem 2.5rem -1.75rem light-dark(rgb(28 27 24 / 0.45), rgb(0 0 0 / 0.8));
+}
+
+.btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 0.5rem;
+	min-height: 2.5rem;
+	padding: 0.4rem 0.9rem;
+	background: var(--sheet);
+	color: var(--ink);
+	border: 1px solid var(--edge);
+	border-radius: 3px;
+	font-weight: 500;
+	text-decoration: none;
+	white-space: nowrap;
+	transition:
+		background-color 120ms,
+		transform 120ms var(--ease);
+}
+.btn:active:not(:disabled) {
+	transform: translateY(1px);
+}
+.btn:disabled {
+	opacity: 0.45;
+	cursor: default;
+}
+.btn.solid {
+	background: var(--ink);
+	border-color: var(--ink);
+	color: var(--sheet);
+}
+@media (hover: hover) {
+	.btn:hover:not(:disabled) {
+		background: var(--sheet-sunk);
+	}
+	.btn.solid:hover:not(:disabled) {
+		background: light-dark(#3a3831, #fff5ec);
+	}
+}
+
+/* Revision stocks */
+.stock-people {
+	--stock: var(--people);
+	--stock-ink: var(--people-ink);
+}
+.stock-company {
+	--stock: var(--company);
+	--stock-ink: var(--company-ink);
+}
+.stock-film {
+	--stock: var(--film);
+	--stock-ink: var(--film-ink);
+}
+.stock-page {
+	--stock: var(--page);
+	--stock-ink: var(--page-ink);
+}
+
+.chip {
+	display: inline-flex;
+	align-items: baseline;
+	gap: 0.45em;
+	max-width: 100%;
+	padding: 0.2rem 0.55rem;
+	background: var(--stock);
+	color: var(--stock-ink);
+	border-radius: 2px;
+	font-size: 0.8125rem;
+	font-weight: 500;
+	line-height: 1.4;
+	text-decoration: none;
+	transition: box-shadow 120ms;
+}
+.chip .num {
+	font-weight: 400;
+	opacity: 0.8;
+}
+.chip[aria-current='true'] {
+	box-shadow: inset 0 0 0 1.5px var(--stock-ink);
+}
+@media (hover: hover) {
+	a.chip:hover {
+		box-shadow: inset 0 0 0 1.5px var(--stock-ink);
+	}
+}
+@media (pointer: coarse) {
+	.chip {
+		padding: 0.42rem 0.7rem;
+	}
+}
+
+.out-links {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.35rem 1.25rem;
+	font-size: 0.875rem;
+}
+.out-links a {
+	padding-block: 0.25rem;
+}
+.out-links a:first-child {
+	font-weight: 600;
+}
+
+.notice {
+	padding: 1rem 1.25rem;
+	background: var(--sheet);
+	border-left: 4px solid var(--signal);
+}
+
+/* Query tokens, shared by the search bar overlay, examples and cheat-sheet */
+.tok {
+	border-radius: 2px;
+	-webkit-box-decoration-break: clone;
+	box-decoration-break: clone;
+}
+.tok[class*='stock-'] {
+	background: var(--stock);
+	color: var(--stock-ink);
+}
+.tok.phrase {
+	background: var(--marker);
+	color: var(--marker-ink);
+}
+.tok.op {
+	color: var(--signal);
+}
+.tok.neg {
+	text-decoration: line-through;
+	text-decoration-thickness: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	*,
+	*::before,
+	*::after {
+		transition-duration: 0.01ms !important;
+		animation-duration: 0.01ms !important;
+	}
+}
+
+@media print {
+	.no-print {
+		display: none !important;
+	}
+}

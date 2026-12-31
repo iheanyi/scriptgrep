@@ -1,0 +1,16 @@
+# Compiled binaries & local databases
+bin/
+*.db
+*.db-wal
+*.db-shm
+d1-export/
+
+# Node / SvelteKit / Wrangler
+.wrangler/
+web/node_modules/
+web/.svelte-kit/
+web/.wrangler/
+web/build/
+.DS_Store
+.env
+.env.*
