@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/iheanyi/scriptgrep/internal/crawler"
 	"github.com/iheanyi/scriptgrep/internal/db"
 	"github.com/iheanyi/scriptgrep/internal/enrich"
+	"github.com/iheanyi/scriptgrep/internal/parser"
 )
 
 func usage() {
@@ -142,6 +145,85 @@ func main() {
 		must(err)
 		fmt.Printf("Exported %d scripts into %d SQL batch file(s) in %s\n", len(ids), len(files), *outDir)
 
+	case "reparse":
+		fs := flag.NewFlagSet("reparse", flag.ExitOnError)
+		dbPath := fs.String("db", "imsdb.db", "SQLite DB path")
+		maxDlg := fs.Int("below-dialogue", 50, "Only reparse scripts with fewer than N dialogue blocks (0 = all)")
+		pushD1 := fs.String("push-d1", "", "Optional Cloudflare D1 database name to push reparsed scripts")
+		workerDir := fs.String("worker-dir", "web", "Directory containing wrangler.jsonc")
+		_ = fs.Parse(args)
+
+		conn, err := db.Open(*dbPath)
+		must(err)
+		defer conn.Close()
+
+		q := `
+			SELECT s.id, s.title, r.script_text,
+			       COALESCE(SUM(CASE WHEN b.block_type='dialogue' THEN 1 ELSE 0 END), 0) AS dlg
+			FROM scripts s
+			JOIN script_raw r ON r.script_id = s.id
+			LEFT JOIN script_blocks b ON b.script_id = s.id
+			WHERE s.status = 'ok'
+			GROUP BY s.id
+		`
+		if *maxDlg > 0 {
+			q += fmt.Sprintf(" HAVING dlg < %d", *maxDlg)
+		}
+		q += " ORDER BY s.id ASC"
+
+		rows, err := conn.Query(q)
+		must(err)
+		type item struct {
+			id     int64
+			title  string
+			text   string
+			oldDlg int
+		}
+		var todos []item
+		for rows.Next() {
+			var it item
+			must(rows.Scan(&it.id, &it.title, &it.text, &it.oldDlg))
+			todos = append(todos, it)
+		}
+		rows.Close()
+
+		var updatedIDs []int64
+		recovered := 0
+		for _, it := range todos {
+			blocks := parser.ParseBlocks(it.text, 1600)
+			newDlg := 0
+			for _, b := range blocks {
+				if b.BlockType == "dialogue" {
+					newDlg++
+				}
+			}
+			if newDlg > it.oldDlg || *maxDlg == 0 {
+				tx, err := conn.Begin()
+				must(err)
+				must(db.ReplaceBlocks(tx, it.id, blocks))
+				must(tx.Commit())
+				updatedIDs = append(updatedIDs, it.id)
+				if newDlg >= 50 {
+					recovered++
+				}
+				fmt.Printf("  [%4d] %-38s | dialogue: %3d -> %4d (total %d blocks)\n",
+					it.id, it.title[:min(len(it.title), 38)], it.oldDlg, newDlg, len(blocks))
+			}
+		}
+		must(db.OptimizeFTS(conn))
+		fmt.Printf("\nReparsed %d/%d candidate scripts (%d now >=50 dialogue blocks).\n", len(updatedIDs), len(todos), recovered)
+
+		if *pushD1 != "" && len(updatedIDs) > 0 {
+			err := cfpush.PushToCloudflare(ctx, conn, cfpush.PushOptions{
+				D1Database: *pushD1,
+				WorkerDir:  *workerDir,
+				ChunkKB:    2500,
+				ScriptIDs:  updatedIDs,
+				SkipR2:     true,
+			})
+			must(err)
+		}
+
 	case "push-cf":
 		fs := flag.NewFlagSet("push-cf", flag.ExitOnError)
 		dbPath := fs.String("db", "imsdb.db", "SQLite DB path")
@@ -152,11 +234,21 @@ func main() {
 		ingestToken := fs.String("ingest-token", os.Getenv("INGEST_TOKEN"), "Bearer token for /api/admin/script/:id")
 		chunkKB := fs.Int("chunk-kb", 2500, "Target SQL batch file size in KB")
 		limit := fs.Int("limit", 0, "Push at most N scripts (0 = all)")
+		idsCSV := fs.String("ids", "", "Optional comma-separated script IDs to push")
 		skipD1 := fs.Bool("skip-d1", false, "Skip importing SQL batches into D1")
 		skipR2 := fs.Bool("skip-r2", false, "Skip uploading raw scripts to R2")
 		startBatch := fs.Int("start-batch", 1, "Resume D1 import from 1-based batch index")
 		r2Workers := fs.Int("r2-workers", 16, "Concurrent R2 upload workers")
 		_ = fs.Parse(args)
+
+		var onlyIDs []int64
+		if *idsCSV != "" {
+			for _, part := range strings.Split(*idsCSV, ",") {
+				if id, err := strconv.ParseInt(strings.TrimSpace(part), 10, 64); err == nil && id > 0 {
+					onlyIDs = append(onlyIDs, id)
+				}
+			}
+		}
 
 		conn, err := db.Open(*dbPath)
 		must(err)
@@ -170,6 +262,7 @@ func main() {
 			IngestToken: *ingestToken,
 			ChunkKB:     *chunkKB,
 			Limit:       *limit,
+			ScriptIDs:   onlyIDs,
 			SkipD1:      *skipD1,
 			SkipR2:      *skipR2,
 			StartBatch:  *startBatch,

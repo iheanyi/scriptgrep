@@ -132,10 +132,14 @@
 		{ value: 'phrase', label: 'Exact phrase', hint: 'Treats everything you type as one phrase' },
 		{ value: 'fts', label: 'Raw FTS5', hint: 'Sends your text straight to SQLite FTS5' }
 	];
-	const TYPES: Array<{ value: SearchFilters['type']; label: string }> = [
-		{ value: '', label: 'All' },
-		{ value: 'dialogue', label: 'Dialogue' },
-		{ value: 'action', label: 'Action' }
+	const TYPES: Array<{ value: SearchFilters['type']; label: string; hint: string }> = [
+		{ value: '', label: 'All text', hint: 'Search spoken lines and scene descriptions' },
+		{
+			value: 'dialogue',
+			label: 'Spoken lines',
+			hint: 'Filter out scene descriptions and stage directions'
+		},
+		{ value: 'action', label: 'Action', hint: 'Scene descriptions and stage directions only' }
 	];
 
 	/* ---------- formatting ---------- */
@@ -512,6 +516,20 @@
 			{#if draft[f]}<input type="hidden" name={f} value={draft[f]} />{/if}
 		{/each}
 		<div class="tools">
+			<fieldset class="segmented scope stock-page">
+				<legend class="visually-hidden">Filter spoken lines or action</legend>
+				{#each TYPES as t (t.value)}
+					<label title={t.hint}>
+						<input
+							type="radio"
+							name="type"
+							value={t.value}
+							bind:group={draft.type}
+							onchange={() => (search || draft.q.trim()) && run()}
+						/><span>{t.label}</span>
+					</label>
+				{/each}
+			</fieldset>
 			<fieldset class="segmented">
 				<legend class="visually-hidden">Search mode</legend>
 				{#each MODES as m (m.value)}
@@ -607,21 +625,6 @@
 				{@render textInput('character', 'MORPHEUS')}
 				{@render textInput('spoken_by', 'Heath Ledger')}
 				{@render textInput('scene', 'INT. BAR')}
-				<fieldset class="segmented">
-					<legend class="visually-hidden">Dialogue or action</legend>
-					{#each TYPES as t (t.value)}
-						<label>
-							<input
-								type="radio"
-								name="type"
-								form="search"
-								value={t.value}
-								bind:group={draft.type}
-								onchange={() => run()}
-							/><span>{t.label}</span>
-						</label>
-					{/each}
-				</fieldset>
 			</fieldset>
 		</div>
 		<div class="apply">
@@ -979,8 +982,17 @@
 		display: flex;
 		flex-wrap: wrap;
 		align-items: center;
-		justify-content: space-between;
-		gap: 0.75rem;
+		gap: 0.6rem 0.75rem;
+	}
+	.tools .toggle {
+		margin-left: auto;
+	}
+	.segmented.scope {
+		border-color: var(--stock-line);
+	}
+	.segmented.scope input:checked + span {
+		background: var(--stock);
+		color: var(--stock-ink);
 	}
 	.badge {
 		min-width: 1.35rem;
@@ -1516,9 +1528,6 @@
 		}
 		.layout > .panel .groups {
 			grid-template-columns: minmax(0, 1fr);
-		}
-		.layout > .panel .segmented {
-			display: flex;
 		}
 	}
 

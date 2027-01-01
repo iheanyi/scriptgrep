@@ -16,10 +16,11 @@ import (
 )
 
 type ExportOptions struct {
-	OutDir   string
-	ChunkKB  int
-	Limit    int
-	WriteRaw bool
+	OutDir    string
+	ChunkKB   int
+	Limit     int
+	ScriptIDs []int64
+	WriteRaw  bool
 }
 
 type PushOptions struct {
@@ -30,6 +31,7 @@ type PushOptions struct {
 	IngestToken string
 	ChunkKB     int
 	Limit       int
+	ScriptIDs   []int64
 	SkipD1      bool
 	SkipR2      bool
 	StartBatch  int
@@ -76,9 +78,18 @@ func ExportD1(conn *sql.DB, opts ExportOptions) ([]string, []int64, error) {
 		       content_sha256, crawled_at, imdb_id, tmdb_id, wikidata_qid, release_year,
 		       runtime_minutes, mpaa_rating, poster_url, directors, writers, actors, producers,
 		       studios, distributors, publishers, genres, enriched_at
-		FROM scripts WHERE status = 'ok' ORDER BY id ASC
+		FROM scripts WHERE status = 'ok'
 	`
 	var args []any
+	if len(opts.ScriptIDs) > 0 {
+		holders := make([]string, len(opts.ScriptIDs))
+		for i, id := range opts.ScriptIDs {
+			holders[i] = "?"
+			args = append(args, id)
+		}
+		q += " AND id IN (" + strings.Join(holders, ",") + ")"
+	}
+	q += " ORDER BY id ASC"
 	if opts.Limit > 0 {
 		q += " LIMIT ?"
 		args = append(args, opts.Limit)
@@ -395,10 +406,11 @@ func PushToCloudflare(ctx context.Context, conn *sql.DB, opts PushOptions) error
 
 	fmt.Printf("Exporting SQL batches for D1 (%s)...\n", opts.D1Database)
 	sqlFiles, scriptIDs, err := ExportD1(conn, ExportOptions{
-		OutDir:   tmpDir,
-		ChunkKB:  opts.ChunkKB,
-		Limit:    opts.Limit,
-		WriteRaw: !opts.SkipR2,
+		OutDir:    tmpDir,
+		ChunkKB:   opts.ChunkKB,
+		Limit:     opts.Limit,
+		ScriptIDs: opts.ScriptIDs,
+		WriteRaw:  !opts.SkipR2,
 	})
 	if err != nil {
 		return err

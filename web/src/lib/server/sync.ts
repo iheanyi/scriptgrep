@@ -358,19 +358,30 @@ async function extractScriptTextWithRewriter(htmlStr: string): Promise<string> {
 // --- Screenplay block parser (matches Go internal/parser/parser.go) ---
 
 const SCENE_HEADING_RE = /^\s*(?:\d+[A-Z]?\s+)?((?:INT\.|EXT\.|INT\.\/EXT\.|EXT\.\/INT\.|I\/E\.)[^\n]{0,110})$/i;
-const TRANSITION_SUFFIX_RE = /(?:TO:|IN:|OUT:|ON:|UP:|SHOT:?|CUT:?)$/i;
+const TRANSITION_SUFFIX_RE = /\b(?:TO:|IN:|OUT:|ON:|UP:|SHOT:?|CUT:?)$/i;
 const CHAR_QUALIFIER_RE = /\s*\((?:V\.?O\.?|O\.?S\.?|O\.?C\.?|CONT'?D|FILTERED|ON PHONE|ON TV|ON RADIO|SUBTITLED|WHISPERING|SHOUTING|PRE-LAP|OVER)[^)]*\)\s*/gi;
+const INLINE_DIALOGUE_RE = /^\s*([A-Z][A-Z0-9 '\-.#]{0,28}(?:\s*\([^)]{1,18}\))?):\s+(\S.*)$/;
 const NON_CHAR_CUES = new Set([
 	'FADE IN', 'FADE OUT', 'FADE TO', 'FADE TO BLACK', 'CUT TO', 'SMASH CUT TO',
 	'MATCH CUT TO', 'DISSOLVE TO', 'WIPE TO', 'IRIS IN', 'IRIS OUT', 'BLACK',
-	'BLACK SCREEN', 'TITLE CARD', 'SUPER', 'SUPERIMPOSE', 'CONTINUED', 'MORE',
+	'BLACK SCREEN', 'TITLE CARD', 'TITLE', 'SUPER', 'SUPERIMPOSE', 'CONTINUED', 'MORE',
 	'THE END', 'END', 'INTERCUT', 'MONTAGE', 'END MONTAGE', 'FLASHBACK',
 	'END FLASHBACK', 'BACK TO SCENE', 'LATER', 'CONTINUOUS', 'ANGLE ON',
-	'CLOSE ON', 'CLOSE UP', 'WIDE SHOT', 'POV', 'INSERT', 'RESUME', 'OMITTED', 'CREDITS'
+	'CLOSE ON', 'CLOSE UP', 'WIDE SHOT', 'POV', 'INSERT', 'RESUME', 'OMITTED', 'CREDITS',
+	'OPENING CREDITS', 'END CREDITS', 'MAIN TITLES', 'MEANWHILE', 'NOTE', 'SFX', 'SOUND',
+	'MUSIC', 'CARD', 'CHYRON', 'SUBTITLE', 'EXT', 'INT', 'SCENE', 'ACT', 'PROLOGUE', 'EPILOGUE',
+	'THE NEXT DAY', 'THE NEXT MORNING', 'LATER THAT NIGHT', 'MOMENTS LATER', 'SECONDS LATER'
+]);
+const NON_CHAR_STOP_WORDS = new Set([
+	'MORNING', 'NIGHT', 'EVENING', 'AFTERNOON', 'LATER', 'CONTINUOUS', 'FLASHBACK',
+	'MONTAGE', 'CREDITS', 'TITLES', 'CHAPTER', 'MEANWHILE', 'SUPERIMPOSE', 'INTERCUT',
+	'OMITTED', 'FADE', 'DISSOLVE', 'CUT', 'EXT', 'INT'
 ]);
 
 function normalizeCharName(raw: string): string {
 	return raw
+		.trim()
+		.replace(/:$/, '')
 		.replace(CHAR_QUALIFIER_RE, ' ')
 		.replace(/\s*\([^)]*\)\s*$/, '')
 		.replace(/\s+/g, ' ')
@@ -387,27 +398,76 @@ function leadingSpaces(s: string): number {
 	return n;
 }
 
-function isCharacterCue(line: string, nextLine: string): boolean {
-	if (!line || !nextLine.trim()) return false;
-	const stripped = line.trim();
-	if (stripped.length < 2 || stripped.length > 42) return false;
-	if (SCENE_HEADING_RE.test(line)) return false;
-	const last = stripped[stripped.length - 1];
-	if ('.!?:,;-'.includes(last) && !/(?:JR\.|SR\.|II\.|III\.)$/.test(stripped)) return false;
-	if (TRANSITION_SUFFIX_RE.test(stripped)) return false;
-
-	const core = normalizeCharName(stripped);
+function isValidCueCore(core: string): boolean {
 	if (core.length < 2 || core.length > 32) return false;
 	const upper = core.toUpperCase();
 	if (NON_CHAR_CUES.has(upper) || core !== upper) return false;
 	if (/[^A-Z0-9 '\-.#/]/.test(core) || /^\d+[A-Z]?$/.test(core) || !/[A-Z]/.test(core)) return false;
+	const words = upper.split(/\s+/);
+	if (words.length > 4) return false;
+	if (words.length >= 2 && words.some((w) => NON_CHAR_STOP_WORDS.has(w))) return false;
+	return true;
+}
+
+function nextNonEmpty(lines: string[], start: number, maxBlankGap: number): [number, string] {
+	let blanks = 0;
+	for (let idx = start; idx < lines.length; idx++) {
+		if (!lines[idx].trim()) {
+			blanks++;
+			if (blanks > maxBlankGap) return [-1, ''];
+			continue;
+		}
+		return [idx, lines[idx]];
+	}
+	return [-1, ''];
+}
+
+function isCharacterCueAt(lines: string[], idx: number): [boolean, number] {
+	const line = lines[idx];
+	const stripped = line.trim();
+	if (stripped.length < 2 || stripped.length > 44) return [false, -1];
+	if (SCENE_HEADING_RE.test(line)) return [false, -1];
+	const hasColon = stripped.endsWith(':');
+	if (TRANSITION_SUFFIX_RE.test(stripped)) return [false, -1];
+	if (!hasColon) {
+		const last = stripped[stripped.length - 1];
+		if ('.!?,;-'.includes(last) && !/(?:JR\.|SR\.|II\.|III\.)$/.test(stripped)) return [false, -1];
+	}
+
+	const core = normalizeCharName(stripped);
+	if (!isValidCueCore(core)) return [false, -1];
 
 	const indent = leadingSpaces(line);
+	const maxGap = indent >= 8 ? 2 : 1;
+	const [nextIdx, nextLine] = nextNonEmpty(lines, idx + 1, maxGap);
+	if (nextIdx < 0 || SCENE_HEADING_RE.test(nextLine)) return [false, -1];
+
 	const nextStripped = nextLine.trim();
-	if (indent >= 8) return true;
-	if (nextStripped.startsWith('(') && nextStripped.endsWith(')')) return true;
-	if (leadingSpaces(nextLine) >= 4 && nextStripped !== nextStripped.toUpperCase()) return true;
-	return false;
+	const nextIndent = leadingSpaces(nextLine);
+	if (nextIdx > idx + 1 && nextStripped === nextStripped.toUpperCase() && !nextStripped.startsWith('(')) {
+		if (isValidCueCore(normalizeCharName(nextStripped))) return [false, -1];
+	}
+	if (indent >= 8) {
+		if (nextIdx > idx + 1 && nextIndent < 4 && !nextStripped.startsWith('(')) return [false, -1];
+		return [true, nextIdx];
+	}
+	if (nextStripped.startsWith('(') && nextStripped.endsWith(')')) return [true, nextIdx];
+	if (nextIndent >= 4 && nextStripped !== nextStripped.toUpperCase()) return [true, nextIdx];
+	const prevBlank = idx === 0 || !lines[idx - 1].trim();
+	if (prevBlank && core.split(/\s+/).length <= 3 && nextStripped !== nextStripped.toUpperCase()) {
+		return [true, nextIdx];
+	}
+	return [false, -1];
+}
+
+function parseInlineDialogue(line: string): [string, string] | null {
+	const m = INLINE_DIALOGUE_RE.exec(line);
+	if (!m) return null;
+	const rawCue = m[1].trim();
+	if (TRANSITION_SUFFIX_RE.test(`${rawCue}:`)) return null;
+	const core = normalizeCharName(rawCue);
+	if (!isValidCueCore(core)) return null;
+	return [core, m[2].trim()];
 }
 
 export function parseScriptBlocks(scriptText: string, maxActionChars = 1600): ParsedBlock[] {
@@ -427,7 +487,6 @@ export function parseScriptBlocks(scriptText: string, maxActionChars = 1600): Pa
 			blocks.push(b);
 			return;
 		}
-		// Safeguard against >12 KB unbroken blocks
 		for (let off = 0; off < b.text.length; off += maxBlockText) {
 			blocks.push({ ...b, text: b.text.slice(off, off + maxBlockText) });
 		}
@@ -476,29 +535,70 @@ export function parseScriptBlocks(scriptText: string, maxActionChars = 1600): Pa
 			continue;
 		}
 
-		const nextLine = i + 1 < n ? lines[i + 1] : '';
-		if (isCharacterCue(line, nextLine)) {
+		const inline = parseInlineDialogue(line);
+		if (inline) {
 			if (actionBuf.length > 0) flushAction(lineNo - 1);
-			const charName = normalizeCharName(stripped);
-			const cueIndent = leadingSpaces(line);
-			const dlgStart = lineNo;
-			const dlgLines: string[] = [];
+			const [charName, firstText] = inline;
+			const dlgLines = [firstText];
 			let j = i + 1;
 			while (j < n) {
 				const dl = lines[j];
 				const dStrip = dl.trim();
-				if (!dStrip || SCENE_HEADING_RE.test(dl)) break;
-				const dlNext = j + 1 < n ? lines[j + 1] : '';
-				if (j > i + 1 && isCharacterCue(dl, dlNext)) break;
+				if (!dStrip || SCENE_HEADING_RE.test(dl) || parseInlineDialogue(dl) || leadingSpaces(dl) < 4) break;
+				dlgLines.push(dStrip);
+				j++;
+			}
+			pushBlock({
+				lineStart: lineNo,
+				lineEnd: j,
+				sceneHeading: currentScene,
+				blockType: 'dialogue',
+				characterName: charName,
+				text: dlgLines.join('\n').trim()
+			});
+			i = j;
+			continue;
+		}
+
+		const [isCue, dlgBegin] = isCharacterCueAt(lines, i);
+		if (isCue) {
+			if (actionBuf.length > 0) flushAction(lineNo - 1);
+			const charName = normalizeCharName(stripped);
+			const cueIndent = leadingSpaces(line);
+			const firstDlgIndent = leadingSpaces(lines[dlgBegin]);
+			const hadGapAfterCue = dlgBegin > i + 1;
+			const dlgStart = lineNo;
+			const dlgLines: string[] = [];
+			let j = dlgBegin;
+			let lastNonBlankEnd = dlgBegin;
+			while (j < n) {
+				const dl = lines[j];
+				const dStrip = dl.trim();
+				if (!dStrip) {
+					if (hadGapAfterCue && j + 1 < n && lines[j + 1].trim()) {
+						const nxt = lines[j + 1];
+						const nxtIndent = leadingSpaces(nxt);
+						if (!SCENE_HEADING_RE.test(nxt) && nxtIndent >= Math.max(6, firstDlgIndent - 4)) {
+							if (!isCharacterCueAt(lines, j + 1)[0]) {
+								j++;
+								continue;
+							}
+						}
+					}
+					break;
+				}
+				if (SCENE_HEADING_RE.test(dl)) break;
+				if (j > dlgBegin && (isCharacterCueAt(lines, j)[0] || parseInlineDialogue(dl))) break;
 				if (cueIndent >= 12 && leadingSpaces(dl) <= 2 && !dStrip.startsWith('(')) break;
 				dlgLines.push(dStrip);
+				lastNonBlankEnd = j + 1;
 				j++;
 			}
 			const dlgText = dlgLines.join('\n').trim();
 			if (dlgText) {
 				pushBlock({
 					lineStart: dlgStart,
-					lineEnd: j,
+					lineEnd: lastNonBlankEnd,
 					sceneHeading: currentScene,
 					blockType: 'dialogue',
 					characterName: charName,
